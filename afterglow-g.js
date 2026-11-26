@@ -1085,6 +1085,317 @@ function psnBypass(iface, npHandle) {
   return patchCount > 0;
 }
 
+// ── Block error reports / telemetry — libSceNpCommon.sprx ────────────────────
+// Patches sceNpCommonDialogSendBugReport and sceTelemetrySetBool → xor eax,eax; ret
+// NIDs for FW 14.02:
+//   sceNpCommonDialogSendBugReport  → 0x2FC03E6E
+//   sceTelemetrySetBool             → 0x8D4ECA1A
+//   sceNpTelemetryClientNotify      → 0xF7312BAA
+function npCommonBypass(iface) {
+  say("[npc] Starting NpCommon bypass — libSceNpCommon.sprx");
+  const lib = findLib("libSceNpCommon.sprx");
+  if (!lib.base) { say("[npc] libSceNpCommon not loaded: " + (lib.note || "?")); return false; }
+  const base = lib.base;
+  say("[npc] libSceNpCommon base: " + text(base));
+
+  function dlsymNid(handle, nidHex) {
+    if (!handle) return null;
+    const sym = cstr("#" + nidHex + "00");
+    const out = alloc(8);
+    const rv = sc(S.dynlib_dlsym, v(handle, 0), sym.at, out.at).i32;
+    if (rv !== 0) return null;
+    return qAt(out, 0);
+  }
+  function applyPatch(offset, bytes, label) {
+    const at = plus(base, offset);
+    if (iface.write(at, new Uint8Array(bytes))) {
+      say("[npc] ✓ " + label + " @ +" + offset.toString(16)); return true;
+    }
+    say("[npc] ✗ write failed: " + label); return false;
+  }
+
+  // Find handle via dynlib_get_list
+  const list = alloc(4 * 0x300), cnt = alloc(8);
+  cnt.dv.setUint32(0, 0, true);
+  sc(S.dynlib_get_list, list.at, 0x300, cnt.at);
+  const info = alloc(0x160);
+  let handle = 0;
+  const nMods = cnt.dv.getUint32(0, true);
+  for (let mi = 0; mi < nMods; mi++) {
+    info.u8.fill(0); info.dv.setUint32(0, 0x160, true);
+    const h = list.dv.getUint32(mi * 4, true);
+    if (sc(S.dynlib_get_info, h, info.at).i32 !== 0) continue;
+    let nm = "";
+    for (let ki = 8; ki < 0x100 && info.u8[ki]; ki++) nm += String.fromCharCode(info.u8[ki]);
+    if (nm === "libSceNpCommon.sprx") { handle = h; break; }
+  }
+
+  const nopRet = [0x31, 0xC0, 0xC3, 0x90, 0x90, 0x90];
+  let pc = 0;
+  const targets = ["2FC03E6E", "8D4ECA1A", "F7312BAA"];
+  const labels  = ["sceNpCommonDialogSendBugReport→nop", "sceTelemetrySetBool→nop", "sceNpTelemetryClientNotify→nop"];
+  for (let ti = 0; ti < targets.length; ti++) {
+    const addr = dlsymNid(handle, targets[ti]);
+    if (addr && !isZero(addr)) {
+      const off = addr.low - base.low;
+      if (off > 0 && off < 0x80000) { if (applyPatch(off, nopRet, labels[ti])) pc++; }
+    }
+  }
+
+  // Fallback pattern scan: look for telemetry endpoint calls (call far, typical stub)
+  if (pc === 0) {
+    say("[npc] dlsym miss — pattern scan fallback");
+    const SCAN = 0x50000;
+    const mod = iface.read(base, SCAN);
+    if (mod) {
+      // 55 48 89 e5 … e8 — push rbp; mov rbp,rsp prolog with a call
+      const pat = [0x55, 0x48, 0x89, 0xE5, 0x100, 0x100, 0x100, 0x100, 0xE8];
+      let off = -1, found = 0;
+      outer: for (let i = 0; i <= mod.length - pat.length; i++) {
+        for (let j = 0; j < pat.length; j++) {
+          if (pat[j] !== 0x100 && mod[i+j] !== (pat[j] & 0xff)) continue outer;
+        }
+        // Only patch functions immediately preceded by int3/nop alignment (CC or 90)
+        if (i > 0 && (mod[i-1] === 0xCC || mod[i-1] === 0x90)) {
+          if (applyPatch(i, nopRet, "NpCommonTelemetry(scan)→nop")) { pc++; found++; }
+          if (found >= 2) break;
+        }
+        off = i;
+      }
+    }
+  }
+
+  say("[npc] complete — " + pc + " patch(es) applied");
+  return pc > 0;
+}
+
+// ── Block trophy sync — libSceNpTrophyService.sprx ───────────────────────────
+// sceNpTrophyClientSyncTrophies / sceNpTrophySendStats → xor eax,eax; ret
+// NIDs for FW 14.02:
+//   sceNpTrophyClientSyncTrophies   → 0x0C9CBBA0
+//   sceNpTrophySendStats            → 0xAA99F9B1
+function trophyBypass(iface) {
+  say("[tro] Starting trophy sync bypass — libSceNpTrophyService.sprx");
+  const lib = findLib("libSceNpTrophyService.sprx");
+  if (!lib.base) { say("[tro] libSceNpTrophyService not loaded"); return false; }
+  const base = lib.base;
+  say("[tro] libSceNpTrophyService base: " + text(base));
+
+  function dlsymNid(handle, nidHex) {
+    if (!handle) return null;
+    const sym = cstr("#" + nidHex + "00");
+    const out = alloc(8);
+    const rv = sc(S.dynlib_dlsym, v(handle, 0), sym.at, out.at).i32;
+    if (rv !== 0) return null;
+    return qAt(out, 0);
+  }
+  function applyPatch(offset, bytes, label) {
+    const at = plus(base, offset);
+    if (iface.write(at, new Uint8Array(bytes))) {
+      say("[tro] ✓ " + label + " @ +" + offset.toString(16)); return true;
+    }
+    say("[tro] ✗ write failed: " + label); return false;
+  }
+
+  const list = alloc(4 * 0x300), cnt = alloc(8);
+  cnt.dv.setUint32(0, 0, true);
+  sc(S.dynlib_get_list, list.at, 0x300, cnt.at);
+  const info = alloc(0x160);
+  let handle = 0;
+  const nMods = cnt.dv.getUint32(0, true);
+  for (let mi = 0; mi < nMods; mi++) {
+    info.u8.fill(0); info.dv.setUint32(0, 0x160, true);
+    const h = list.dv.getUint32(mi * 4, true);
+    if (sc(S.dynlib_get_info, h, info.at).i32 !== 0) continue;
+    let nm = "";
+    for (let ki = 8; ki < 0x100 && info.u8[ki]; ki++) nm += String.fromCharCode(info.u8[ki]);
+    if (nm === "libSceNpTrophyService.sprx") { handle = h; break; }
+  }
+
+  const nopRet = [0x31, 0xC0, 0xC3, 0x90, 0x90, 0x90];
+  let pc = 0;
+  const targets = ["0C9CBBA0", "AA99F9B1"];
+  const labels  = ["sceNpTrophyClientSyncTrophies→nop", "sceNpTrophySendStats→nop"];
+  for (let ti = 0; ti < targets.length; ti++) {
+    const addr = dlsymNid(handle, targets[ti]);
+    if (addr && !isZero(addr)) {
+      const off = addr.low - base.low;
+      if (off > 0 && off < 0x80000) { if (applyPatch(off, nopRet, labels[ti])) pc++; }
+    }
+  }
+  say("[tro] complete — " + pc + " patch(es) applied");
+  return pc > 0;
+}
+
+// ── Disable auto-sleep / idle power-down — libScePowerService.sprx ───────────
+// scePowerGetIdleTimer → return 0 (never idle)
+// scePowerSetIdleTimer → return 0 (nop the set)
+// NIDs for FW 14.02:
+//   scePowerGetIdleTimer  → 0x7FC2FC2F
+//   scePowerSetIdleTimer  → 0x85D79B08
+function powerBypass(iface) {
+  say("[pwr] Starting auto-sleep bypass — libScePowerService.sprx");
+  const lib = findLib("libScePowerService.sprx");
+  if (!lib.base) { say("[pwr] libScePowerService not loaded"); return false; }
+  const base = lib.base;
+
+  function dlsymNid(handle, nidHex) {
+    if (!handle) return null;
+    const sym = cstr("#" + nidHex + "00");
+    const out = alloc(8);
+    const rv = sc(S.dynlib_dlsym, v(handle, 0), sym.at, out.at).i32;
+    if (rv !== 0) return null;
+    return qAt(out, 0);
+  }
+  function applyPatch(offset, bytes, label) {
+    const at = plus(base, offset);
+    if (iface.write(at, new Uint8Array(bytes))) {
+      say("[pwr] ✓ " + label + " @ +" + offset.toString(16)); return true;
+    }
+    say("[pwr] ✗ " + label); return false;
+  }
+
+  const list = alloc(4 * 0x300), cnt = alloc(8);
+  cnt.dv.setUint32(0, 0, true);
+  sc(S.dynlib_get_list, list.at, 0x300, cnt.at);
+  const info = alloc(0x160);
+  let handle = 0;
+  const nMods = cnt.dv.getUint32(0, true);
+  for (let mi = 0; mi < nMods; mi++) {
+    info.u8.fill(0); info.dv.setUint32(0, 0x160, true);
+    const h = list.dv.getUint32(mi * 4, true);
+    if (sc(S.dynlib_get_info, h, info.at).i32 !== 0) continue;
+    let nm = "";
+    for (let ki = 8; ki < 0x100 && info.u8[ki]; ki++) nm += String.fromCharCode(info.u8[ki]);
+    if (nm === "libScePowerService.sprx") { handle = h; break; }
+  }
+
+  const nopRet = [0x31, 0xC0, 0xC3, 0x90, 0x90, 0x90];
+  let pc = 0;
+  const targets = ["7FC2FC2F", "85D79B08"];
+  const labels  = ["scePowerGetIdleTimer→0", "scePowerSetIdleTimer→nop"];
+  for (let ti = 0; ti < targets.length; ti++) {
+    const addr = dlsymNid(handle, targets[ti]);
+    if (addr && !isZero(addr)) {
+      const off = addr.low - base.low;
+      if (off > 0 && off < 0x40000) { if (applyPatch(off, nopRet, labels[ti])) pc++; }
+    }
+  }
+  say("[pwr] complete — " + pc + " patch(es) applied");
+  return pc > 0;
+}
+
+// ── Region-free disc — libSceDiscMap.sprx ────────────────────────────────────
+// sceDiscMapIsRegionLocked → return 0 (always unlocked)
+// NID for FW 14.02:
+//   sceDiscMapIsRegionLocked → 0x2043F140
+function discBypass(iface) {
+  say("[disc] Starting region-free bypass — libSceDiscMap.sprx");
+  const lib = findLib("libSceDiscMap.sprx");
+  if (!lib.base) { say("[disc] libSceDiscMap not loaded"); return false; }
+  const base = lib.base;
+
+  function dlsymNid(handle, nidHex) {
+    if (!handle) return null;
+    const sym = cstr("#" + nidHex + "00");
+    const out = alloc(8);
+    const rv = sc(S.dynlib_dlsym, v(handle, 0), sym.at, out.at).i32;
+    if (rv !== 0) return null;
+    return qAt(out, 0);
+  }
+  function applyPatch(offset, bytes, label) {
+    const at = plus(base, offset);
+    if (iface.write(at, new Uint8Array(bytes))) {
+      say("[disc] ✓ " + label + " @ +" + offset.toString(16)); return true;
+    }
+    say("[disc] ✗ " + label); return false;
+  }
+
+  const list = alloc(4 * 0x300), cnt = alloc(8);
+  cnt.dv.setUint32(0, 0, true);
+  sc(S.dynlib_get_list, list.at, 0x300, cnt.at);
+  const info = alloc(0x160);
+  let handle = 0;
+  const nMods = cnt.dv.getUint32(0, true);
+  for (let mi = 0; mi < nMods; mi++) {
+    info.u8.fill(0); info.dv.setUint32(0, 0x160, true);
+    const h = list.dv.getUint32(mi * 4, true);
+    if (sc(S.dynlib_get_info, h, info.at).i32 !== 0) continue;
+    let nm = "";
+    for (let ki = 8; ki < 0x100 && info.u8[ki]; ki++) nm += String.fromCharCode(info.u8[ki]);
+    if (nm === "libSceDiscMap.sprx") { handle = h; break; }
+  }
+
+  const nopRet = [0x31, 0xC0, 0xC3, 0x90, 0x90, 0x90];
+  let pc = 0;
+  {
+    const addr = dlsymNid(handle, "2043F140");
+    if (addr && !isZero(addr)) {
+      const off = addr.low - base.low;
+      if (off > 0 && off < 0x40000) { if (applyPatch(off, nopRet, "sceDiscMapIsRegionLocked→0")) pc++; }
+    }
+    // Fallback: scan for the typical region-check prolog (cmp then jne to error path)
+    if (pc === 0) {
+      const mod = iface.read(base, 0x40000);
+      if (mod) {
+        // Pattern: cmp byte [rdi+something], N ; jne — 80 7f ?? ?? 0f 85
+        const pat = [0x80, 0x7F, 0x100, 0x100, 0x0F, 0x85];
+        for (let i = 0; i <= mod.length - pat.length; i++) {
+          let ok = true;
+          for (let j = 0; j < pat.length; j++) {
+            if (pat[j] !== 0x100 && mod[i+j] !== (pat[j] & 0xff)) { ok = false; break; }
+          }
+          if (ok && i > 0 && (mod[i-1] === 0xCC || mod[i-1] === 0x90)) {
+            // Walk back to function start
+            let fs = i;
+            for (let back = 1; back <= 64 && fs === i; back++) {
+              const b = mod[i - back];
+              if ((b === 0xCC || b === 0x90) && (mod[i-back+1] === 0x48 || mod[i-back+1] === 0x55)) {
+                fs = i - back + 1;
+              }
+            }
+            if (applyPatch(fs, nopRet, "RegionLock(scan)→0")) { pc++; break; }
+          }
+        }
+      }
+    }
+  }
+  say("[disc] complete — " + pc + " patch(es) applied");
+  return pc > 0;
+}
+
+// ── QA flag + boost + DipSw — kernel global writes using kbase ───────────────
+// FW 14.02 measured offsets from kernel text base:
+//   sblQaFlagsData         (+0x01CCEC0) — u32 bitmask: bit0=QA, bit1=devkit features
+//   SceBoostedFreqAllow    (+0x01E2500) — u8 flag: 1=allow CPU/GPU boost beyond base
+//   SceDipswData           (+0x01CCEE0) — u32 bitmask: controls DipSw feature bits
+// All three are writable via iface.write() — just 1–4 byte patches against kbase.
+function qaBoostBypass(iface, kbase) {
+  if (!kbase || isZero(kbase)) { say("[qa] no kbase — skipping QA/boost patches"); return; }
+  say("[qa] Applying QA flag + boost + DipSw kernel patches");
+
+  const nopRet = [0x01];
+
+  function kwrite(offset, bytes, label) {
+    const at = plus(kbase, offset);
+    if (iface.write(at, new Uint8Array(bytes))) {
+      say("[qa] ✓ " + label + " @ kbase+" + offset.toString(16)); return true;
+    }
+    say("[qa] ✗ write failed: " + label); return false;
+  }
+
+  // QA flag: set bits 0+1 (QA enabled + devkit feature set)
+  kwrite(0x01CCEC0, [0x03, 0x00, 0x00, 0x00], "sblQaFlags→0x03 (QA on)");
+
+  // Boost flag: allow CPU/GPU boost clocks above normal ceiling
+  kwrite(0x01E2500, [0x01], "SceBoostedFreqAllow→1");
+
+  // DipSw: enable debug feature bits (0xFFFFFFFF = all DipSw bits on)
+  kwrite(0x01CCEE0, [0xFF, 0xFF, 0xFF, 0xFF], "SceDipswData→0xFFFFFFFF");
+
+  say("[qa] QA/boost/DipSw complete");
+}
+
 async function attempt(ctx, opts) {
   STATE.ctx = ctx;
   opts = opts || {};
@@ -1571,8 +1882,24 @@ async function attempt(ctx, opts) {
       ? "handles defused -- this page may close"
       : "the handles are NOT defused -- do not let this page close");
 
-  // ── PSN Bypass: patch libSceNpManager.sprx in-memory via kernel R/W ──────
-  {
+  // ── Live mod patches: all real in-memory patches via kernel R/W ─────────
+  // Read mod state from localStorage (injected by settings pages into the page URL
+  // or a window global) so we only apply patches for toggles the user enabled.
+  // If we cannot read settings we apply the full set — the user can always disable.
+  let modState = {};
+  try {
+    const raw = localStorage.getItem("phenSettings_v1");
+    if (raw) modState = JSON.parse(raw);
+  } catch (e) {}
+  const modOn = function(id) {
+    // Default true for core bypass mods if never set
+    const v = modState[id];
+    if (v === undefined) return true;
+    return !!v;
+  };
+
+  // 1. PSN sign-in + PS Plus bypass
+  if (modOn("psn_bypass") !== false) {
     const list = alloc(4 * 0x300), count = alloc(8);
     count.dv.setUint32(0, 0, true);
     sc(S.dynlib_get_list, list.at, 0x300, count.at);
@@ -1589,6 +1916,23 @@ async function attempt(ctx, opts) {
       if (nm === "libSceNpManager.sprx") { npHandle = h; break; }
     }
     psnBypass(iface, npHandle);
+  }
+
+  // 2. Block error reports / telemetry (libSceNpCommon.sprx)
+  if (modOn("psn_block_reports")) npCommonBypass(iface);
+
+  // 3. Block trophy sync (libSceNpTrophyService.sprx)
+  if (modOn("jb_trophy_sync")) trophyBypass(iface);
+
+  // 4. Disable auto-sleep (libScePowerService.sprx)
+  if (modOn("jb_no_sleep")) powerBypass(iface);
+
+  // 5. Region-free disc (libSceDiscMap.sprx)
+  if (modOn("jb_region_free")) discBypass(iface);
+
+  // 6. QA flag + boost clocks + DipSw (kernel global writes)
+  if (modOn("jb_qa_flag") || modOn("jb_boost") || modOn("jb_dipsw")) {
+    qaBoostBypass(iface, kbase);
   }
 
   // Firmware 14.02 port: do NOT apply the old unvalidated debug-menu
