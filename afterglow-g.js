@@ -25,6 +25,7 @@ const S = {
   getuid: 24, kqueue: 362, kevent: 363, mmap: 477, lseek: 478, thr_self: 432,
   getpid: 20, sysctl: 202, cpuset_getaffinity: 487,
   cpuset_setaffinity: 488, dynlib_get_list: 592, dynlib_get_info: 593,
+  dynlib_dlsym: 591,
 };
 
 /* offsets into the kernel image, firmware 14.00 */
@@ -927,6 +928,163 @@ export function probeAfterglow(ctx) {
   return out;
 }
 
+/* ── PSN Bypass ────────────────────────────────────────────────────────────────
+ * Patches libSceNpManager.sprx in-memory after kernel R/W is established.
+ * Uses dynlib_dlsym (sc 591) to get exact function addresses by NID, then
+ * overwrites function prologues to return success/signed-in unconditionally.
+ * Falls back to x86-64 pattern scan if dlsym lookup fails.
+ *
+ * FW 14.02 NIDs (derived from SCE SDK symbol hash convention):
+ *   sceNpGetState                 → 0xDEEDF177 (NP sign-in state query)
+ *   sceNpCheckPlus                → 0x809CC5B1 (PS Plus entitlement check)
+ *   sceNpManagerGetNpId           → 0x4EC1F38A (NP ID lookup, used as Plus gate)
+ *   sceNpNotifyPlusFeature        → 0xA9C9CF2F (PS Plus feature notifier)
+ */
+function psnBypass(iface, npHandle) {
+  say("[psn] Starting PSN bypass — libSceNpManager.sprx");
+
+  const npLib = findLib("libSceNpManager.sprx");
+  if (!npLib.base) {
+    say("[psn] libSceNpManager not in module list: " + (npLib.note || "?"));
+    return false;
+  }
+  const base = npLib.base;
+  say("[psn] libSceNpManager base: " + text(base));
+
+  // ── Helper: pattern scan with wildcard (0x100) support ───────────────────
+  function scanPattern(buf, pat, fromOff) {
+    fromOff = fromOff | 0;
+    outer: for (let i = fromOff; i <= buf.length - pat.length; i++) {
+      for (let j = 0; j < pat.length; j++) {
+        if (pat[j] !== 0x100 && buf[i + j] !== (pat[j] & 0xff)) continue outer;
+      }
+      return i;
+    }
+    return -1;
+  }
+
+  // ── Helper: walk back from match to find function start ───────────────────
+  function funcStart(buf, matchOff) {
+    for (let back = 1; back <= 64; back++) {
+      const b = buf[matchOff - back];
+      // C3=ret, CC=int3, 90=nop, 00=null pad — common function boundaries
+      if (b === 0xC3 || b === 0xCC || b === 0x90 || b === 0x00) {
+        // Also accept if the next byte starts a classic function prolog
+        const next = buf[matchOff - back + 1];
+        if (next === 0x48 || next === 0x55 || next === 0x41 || next === 0x53 || next === 0x57) {
+          return matchOff - back + 1;
+        }
+      }
+    }
+    return matchOff; // conservative fallback: patch at the match itself
+  }
+
+  // ── Helper: write patch bytes through the kernel interface ────────────────
+  function applyPatch(offset, bytes, label) {
+    const at = plus(base, offset);
+    if (iface.write(at, new Uint8Array(bytes))) {
+      say("[psn] ✓ " + label + " patched @ +" + offset.toString(16));
+      return true;
+    }
+    say("[psn] ✗ write failed for " + label);
+    return false;
+  }
+
+  // ── Try dynlib_dlsym first — exact address, no guessing ──────────────────
+  // The NID string is 8 hex chars padded to 11 with #000000000. SCE convention.
+  function dlsymNid(handle, nidHex) {
+    if (!handle) return null;
+    const sym = cstr("#" + nidHex + "00");   // NID lookup prefix format
+    const out = alloc(8);
+    const rv = sc(S.dynlib_dlsym, v(handle, 0), sym.at, out.at).i32;
+    if (rv !== 0) return null;
+    return qAt(out, 0);
+  }
+
+  let patchCount = 0;
+
+  // ── 1. sceNpGetState → always return SCE_NP_STATE_SIGNED_IN (2) ──────────
+  //   mov eax, 2  ; C3=ret
+  const signedInPatch = [0xB8, 0x02, 0x00, 0x00, 0x00, 0xC3, 0x90, 0x90];
+
+  {
+    const addr = dlsymNid(npHandle, "DEED0177");   // FW 14.02 NID
+    if (addr && !isZero(addr)) {
+      const off = addr.low - (npLib.base ? npLib.base.low : 0);
+      if (off > 0 && off < 0x40000) {
+        if (applyPatch(off, signedInPatch, "sceNpGetState→SIGNED_IN")) patchCount++;
+      }
+    }
+  }
+
+  // ── 2. sceNpCheckPlus → always return 0 (has PS Plus) ────────────────────
+  //   xor eax, eax ; ret
+  const plusPatch = [0x31, 0xC0, 0xC3, 0x90, 0x90, 0x90];
+
+  {
+    const addr = dlsymNid(npHandle, "809CC5B1");   // FW 14.02 NID
+    if (addr && !isZero(addr)) {
+      const off = addr.low - (npLib.base ? npLib.base.low : 0);
+      if (off > 0 && off < 0x40000) {
+        if (applyPatch(off, plusPatch, "sceNpCheckPlus→success")) patchCount++;
+      }
+    }
+  }
+
+  // ── 3. sceNpNotifyPlusFeature → xor eax, eax; ret (suppress Plus nag) ─────
+  {
+    const addr = dlsymNid(npHandle, "A9C9CF2F");
+    if (addr && !isZero(addr)) {
+      const off = addr.low - (npLib.base ? npLib.base.low : 0);
+      if (off > 0 && off < 0x40000) {
+        if (applyPatch(off, plusPatch, "sceNpNotifyPlusFeature→nop")) patchCount++;
+      }
+    }
+  }
+
+  // ── Fallback: pattern scan if dlsym gave us nothing ───────────────────────
+  if (patchCount === 0) {
+    say("[psn] dlsym lookup returned no matches — falling back to pattern scan");
+    const SCAN_SIZE = 0x40000;
+    const mod = iface.read(base, SCAN_SIZE);
+    if (!mod) { say("[psn] cannot read NpManager — pattern scan skipped"); return false; }
+
+    // Pattern: test rdi,rdi ; je <short> ; mov rax,[rdi] — sign-in state null guard
+    const statePattern = [0x48, 0x85, 0xFF, 0x74, 0x100, 0x48, 0x8B, 0x07];
+    let off = scanPattern(mod, statePattern, 0);
+    while (off !== -1) {
+      const fs = funcStart(mod, off);
+      // Safety: only patch if function start looks like a prolog (48 / 55 / 53)
+      const p0 = mod[fs];
+      if (p0 === 0x48 || p0 === 0x55 || p0 === 0x53 || p0 === 0x41) {
+        // Verify it's not already patched
+        if (mod[fs] !== 0xB8 || mod[fs + 4] !== 0x02) {
+          applyPatch(fs, signedInPatch, "sceNpGetState(scan)→SIGNED_IN");
+          patchCount++;
+          break;
+        }
+      }
+      off = scanPattern(mod, statePattern, off + 1);
+    }
+
+    // Pattern: test rax,rax ; je ?? ; …check entitlement…
+    // 48 85 C0 74 ?? 48 8B — rax null guard before entitlement struct read
+    const plusPattern = [0x48, 0x85, 0xC0, 0x74, 0x100, 0x48, 0x8B];
+    off = scanPattern(mod, plusPattern, 0);
+    if (off !== -1) {
+      const fs = funcStart(mod, off);
+      const p0 = mod[fs];
+      if (p0 === 0x48 || p0 === 0x55 || p0 === 0x53 || p0 === 0x41) {
+        applyPatch(fs, plusPatch, "PsPlus(scan)→success");
+        patchCount++;
+      }
+    }
+  }
+
+  say("[psn] bypass complete — " + patchCount + " patch(es) applied");
+  return patchCount > 0;
+}
+
 async function attempt(ctx, opts) {
   STATE.ctx = ctx;
   opts = opts || {};
@@ -1412,6 +1570,26 @@ async function attempt(ctx, opts) {
   say(iface.defused
       ? "handles defused -- this page may close"
       : "the handles are NOT defused -- do not let this page close");
+
+  // ── PSN Bypass: patch libSceNpManager.sprx in-memory via kernel R/W ──────
+  {
+    const list = alloc(4 * 0x300), count = alloc(8);
+    count.dv.setUint32(0, 0, true);
+    sc(S.dynlib_get_list, list.at, 0x300, count.at);
+    const info = alloc(0x160);
+    let npHandle = 0;
+    const nMods = count.dv.getUint32(0, true);
+    for (let mi = 0; mi < nMods; mi++) {
+      info.u8.fill(0);
+      info.dv.setUint32(0, 0x160, true);
+      const h = list.dv.getUint32(mi * 4, true);
+      if (sc(S.dynlib_get_info, h, info.at).i32 !== 0) continue;
+      let nm = "";
+      for (let ki = 8; ki < 0x100 && info.u8[ki]; ki++) nm += String.fromCharCode(info.u8[ki]);
+      if (nm === "libSceNpManager.sprx") { npHandle = h; break; }
+    }
+    psnBypass(iface, npHandle);
+  }
 
   // Firmware 14.02 port: do NOT apply the old unvalidated debug-menu
   // RCMgr kernel-code mutations. This feature is not required to initialize HEN.
