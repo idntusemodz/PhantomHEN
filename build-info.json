@@ -1,10 +1,10 @@
 {
   "firmware": "14.02",
   "image_size": 298776,
-  "compressed_size": 240978,
-  "elf_size": 752168,
+  "compressed_size": 215874,
+  "elf_size": 737992,
   "elf_entry": 9502,
-  "elf_image_extent": 758733,
+  "elf_image_extent": 744726,
   "services": [
     "ftp",
     "menu",
@@ -14,6 +14,6 @@
   "attempts": 15,
   "delay_ticks": 500,
   "stop_stage": 0,
-  "sha256": "c1a97c1b4bfef66c719793e0917caa9c4ab09ad0bfccb406f90c802532cd3e55",
-  "elf_sha256": "89c1b7979e858dbdc4f57b09c8df3dd71f7355a765fc461d94769729bbd927c8"
+  "sha256": "7e56e96aff5aed3f1c303f2b993fb960ed05597bc076f745b41db19dcddd2bdd",
+  "elf_sha256": "ce312c187fdf9850fcd0c6b6b510f427300748b325250b72748cd625da3ac435"
 }
