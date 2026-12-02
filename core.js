@@ -1,5 +1,7 @@
-let DRAIN_COUNT = 512;
+﻿let DRAIN_COUNT = 512;
 const AUTO_RETRY_DELAY_MS = 50;
+const DEFAULT_ATTEMPTS = 15;
+const MAX_ATTEMPTS = 15;
 
 const K = 2;
 const DUPLICATE_INDEX = 2;
@@ -24,7 +26,7 @@ const HX_MEM_LEVEL = (function () {
   try {
     const q = new URLSearchParams(location.search).get("mem");
     const n = parseInt(q || (HX1400_LIGHT_CORE ? "2" : "0"), 10);
-    if (Number.isFinite(n) && n >= 1 && n <= 5) return n;
+    if (Number.isFinite(n) && n >= 0 && n <= 5) return n;
   } catch (e) {}
 
   return HX1400_LIGHT_CORE ? 2 : 0;
@@ -130,9 +132,10 @@ const CARRIER_MAX = 9000000; // 72 MB
 function growCarrier(minSlots) {
   const cap = Math.min(CARRIER_CAP, CARRIER_MAX);
   if (CARRIER_SLOTS >= cap) return false;
-  // Grow EXACTLY, with no margin: `minSlots` is the measured need
-  // (ceil(need/8)), and every byte beyond it is heap pressure for nothing.
   if (minSlots > cap) return false;
+  // Grow exactly: `minSlots` is the measured need, and every byte beyond it
+  // is heap pressure for nothing -- which this console answers with a
+  // memory dialog.
   CARRIER_SLOTS = Math.min(cap, Math.max(minSlots, CARRIER_SLOTS * 4));
   CARRIER_BYTES = CARRIER_SLOTS * 8;
   return true;
@@ -227,7 +230,7 @@ const IDENT_OFFSET = 0x20;
 const LEAK_SLOT_INDEX = 2;
 const LEAK_SLOT_OFFSET = 0x10 + 8 * LEAK_SLOT_INDEX;
 
-const REVISION = "slopkit-core-1";
+const REVISION = "phantomhen-core-114";
 const attemptKey = `${REVISION}:attempts`;
 
 const burstKey = `${REVISION}:burst`;
@@ -506,8 +509,10 @@ function ceilingReached() {
 }
 
 function giveUp(reason) {
+  if (stopped && !running) return;
   stopped = true;
-  emit("CORE-GIVE-UP", `reason=${reason}-attempts=${attemptNumber}`);
+  retryScheduled = false;
+  emit("CORE-GIVE-UP", `reason=${reason}-attempts=${attemptNumber}-limit=${attemptCeiling}`);
   const reject = settleReject;
   settleResolve = null;
   settleReject = null;
@@ -518,21 +523,8 @@ function giveUp(reason) {
     );
 }
 
-function failed() {
-  if (ceilingReached()) {
-    giveUp("attempt-ceiling");
-    return;
-  }
-  emit("AUTO-RETRY-AFTER-FAILURE", `attempt=${attemptNumber}`);
-  stopped = false;
-  retryScheduled = false;
-  setTimeout(() => {
-    try {
-      history.replaceState(null, "");
-    } catch {}
-    attemptNumber++;
-    startAttempt();
-  }, AUTO_RETRY_DELAY_MS);
+function failed(reason) {
+  giveUp(reason || "unrecoverable-failure");
 }
 
 function releaseAttemptAllocations() {
@@ -581,7 +573,7 @@ function scheduleSafeRetry(reason) {
     !attemptPersisted
   ) {
     emit(
-      "AUTO-RETRY-NOT-SCHEDULED",
+      "CORE-RETRY-REJECTED",
       `reason=${reason}` +
         `-safe=${retrySafe}` +
         `-candidate-seen=${candidateEverReturned}` +
@@ -589,18 +581,22 @@ function scheduleSafeRetry(reason) {
         `-candidate-state-safe=${candidateStateSafe}` +
         `-attempt-persisted=${attemptPersisted}`,
     );
-    failed();
+    giveUp("retry-not-safe:" + reason);
     return;
   }
   if (ceilingReached()) {
-    giveUp("attempt-ceiling");
+    giveUp(reason);
     return;
   }
 
   retryScheduled = true;
   const nextAttempt = attemptNumber + 1;
-  emit("AUTO-RETRY-SCHEDULED", `reason=${reason}-next-attempt=${nextAttempt}`);
+  emit("CORE-RETRY", `reason=${reason}-next-attempt=${nextAttempt}-limit=${attemptCeiling}`);
   releaseAttemptAllocations();
+  /* The retry must ride a real event-loop turn: WebKit only drains the closed
+     MessagePort transfer queues between tasks.  An inline busy-wait here
+     starves the loop, so the carrier stays queued and every placement throws
+     "Unable to deserialize data." */
   setTimeout(
     () => {
       const candidateStillSafe =
@@ -612,13 +608,13 @@ function scheduleSafeRetry(reason) {
         stopped
       ) {
         emit(
-          "AUTO-RETRY-CANCELLED",
+          "CORE-RETRY-CANCELLED",
           `reason=${reason}` +
             `-retry-safe=${retrySafe}` +
             `-candidate-safe=${candidateStillSafe}` +
             `-candidate-mutated=${candidateMutationStarted}`,
         );
-        failed();
+        giveUp("retry-cancelled:" + reason);
         return;
       }
 
@@ -1449,7 +1445,7 @@ function reportComposition() {
       `${compositionError?.name}:` +
         String(compositionError?.message).slice(0, 80),
     );
-    if (!retrySafe) failed();
+    if (!retrySafe) failed("load-threw");
     else scheduleSafeRetry("placement-throw");
     return;
   }
@@ -1476,7 +1472,7 @@ function reportComposition() {
         `-identity=${identityResult}` +
         `-hex=${dumpHex(rwHeader, CELL_BYTES)}`,
     );
-    if (!retrySafe) failed();
+    if (!retrySafe) failed("validation-mismatch");
     else
       scheduleSafeRetry(
         zeroHeaderMiss ? "zero-header-miss" : "composition-length-mismatch",
@@ -1486,7 +1482,7 @@ function reportComposition() {
 
   if (compositionState === 0) {
     emit("NO-RESULT", "critical-load-did-not-finish");
-    failed();
+    failed("critical-load-no-result");
     return;
   }
 
@@ -1541,7 +1537,7 @@ function reportComposition() {
     );
 
     liveCandidate = null;
-    failed();
+    failed("read-primitive-mismatch");
     return;
   }
 
@@ -1649,10 +1645,9 @@ export function establishPrimitive(options) {
       : defaultCriticalBarrier;
 
   if (criticalBarrier === defaultCriticalBarrier) ensureBarrierNode();
-  attemptCeiling =
-    typeof opts.maxAttempts === "number" && opts.maxAttempts > 0
-      ? opts.maxAttempts
-      : 0;
+  attemptCeiling = Number.isFinite(opts.maxAttempts) && opts.maxAttempts > 0
+    ? Math.min(MAX_ATTEMPTS, Math.max(1, Math.floor(opts.maxAttempts)))
+    : DEFAULT_ATTEMPTS;
 
   running = true;
   stopped = false;

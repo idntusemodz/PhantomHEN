@@ -1,4 +1,4 @@
-export const PS4 = {
+﻿export const PS4 = {
   "11.00": {
     fw_status: "state=proven step4q=90/0 reboot=0 kernel_rvas=5/5-vs-dump",
 
@@ -518,12 +518,12 @@ PS4["13.52"] = Object.assign({}, PS4["13.50"], {
 
   kpatch: "1352.bin",
 
-  payload: "goldhen.bin",
+  payload: "phantomhen.bin",
   fw_status:
     "state=663-LIVE-on-hardware shares=13.50 (webkit+libkernel) " +
     "kernel_rvas=MEASURED-from-kernel_1352.elf (kdump5 tier1 36MB pass=39/0, " +
     "kderive 16/16 recipes) kpatch=1352.bin-24-sites-verified-OFFLINE-ONLY " +
-    "payload=payload2.bin-PS4HEN-native-1352 (patched-GoldHEN KP'd 2/2) " +
+    "payload=payload2.bin-PS4HEN-native-1352 (patched-PhantomHEN KP'd 2/2) " +
     "bug=663",
 });
 
@@ -610,7 +610,7 @@ PS4["14.00"] = Object.assign({}, PS4["13.52"], {
     "state=14.00 " +
     "webkit=13.52-identical " +
     "kernel=afterglow (apm-UAF, own kernel stage) " +
-    "payload=hen.bin|goldhen.bin",
+    "payload=hen.bin|phantomhen.bin",
 
   k_stubs: undefined,
   wk___imp_pthread_create: undefined,
@@ -648,7 +648,7 @@ export function offsetsFor(uaString) {
 PS4["14.02"] = Object.assign({}, PS4["14.00"], {
   fw_status:
     "state=14.02 " +
-    "webkit=NKWebKit-same-hash-as-1400-reference " +
-    "kernel=afterglow-1402 (15-sites-from-1402-ELF, byte-guarded, HW-UNTESTED) " +
-    "payload=official-hen1402_184.bin",
+    "webkit=assumed-13.52-identical " +
+    "kernel=afterglow-1402 (apm-UAF, offsets from 14.00 + shiftfit) " +
+    "payload=hen.bin|phantomhen.bin",
 });

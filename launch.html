@@ -1,291 +1,129 @@
-<!doctype html>
+﻿<!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <title>PhantomHEN // iDntUseModz</title>
-    <link rel="icon" href="akatsuki_cloud.ico" type="image/x-icon" />
+    <title>PhantomHEN</title>
+    <script>
+      (function(){
+        function crumb(m){try{fetch("ag_log?m="+encodeURIComponent(m),{keepalive:true}).catch(function(){});}catch(e){}}
+        crumb("[page] launch.html alive "+location.search);
+        window.addEventListener("error",function(e){crumb("[page] error "+(e.message||e.type)+" @ "+(e.filename||"?")+":"+(e.lineno||0));});
+        window.addEventListener("unhandledrejection",function(e){var r=e.reason;crumb("[page] reject "+((r&&(r.message||r))||"?"));});
+      })();
+    </script>
     <style>
-      :root {
-        --bg:    #0a0000;
-        --panel: #0d0000;
-        --sunk:  #110000;
-        --line:  #2a0000;
-        --fg:    #c8c8c8;
-        --bright:#ffffff;
-        --dim:   #884444;
-        --faint: #442222;
-        --ok:    #cc0000;
-        --bad:   #ff4444;
-        --warn:  #cc6600;
-        --sans:  "Segoe UI", system-ui, sans-serif;
-        --mono:  Consolas, "DejaVu Sans Mono", monospace;
-      }
-      * { box-sizing: border-box; }
-      html, body {
-        margin: 0;
-        padding: 0;
-        min-height: 100%;
-        background: var(--bg);
-        color: var(--fg);
-        font: 15px/1.45 var(--sans);
-      }
+    :root{
+      --black:#000000;--deep:#080808;--panel:#0d0d0d;--sunk:#0a0a0a;--line:#1a0000;
+      --fg:#e0e0e0;--bright:#ffffff;--dim:#888888;--faint:#444444;
+      --ok:#ff0000;--bad:#ff4444;--warn:#ffaa00;
+      --mono:Consolas,"DejaVu Sans Mono",monospace;
+      --sans:"Segoe UI",system-ui,sans-serif;
+    }
+    *{box-sizing:border-box;}
+    html,body{margin:0;padding:0;min-height:100%;background:var(--black);color:var(--fg);font:15px/1.45 var(--sans);}
 
-      /* ── top brand bar ── */
-      #brand {
-        padding: 8px 14px;
-        border-bottom: 1px solid var(--line);
-        background: var(--panel);
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        gap: 10px;
-      }
-      #brand img {
-        width: 20px;
-        height: 20px;
-        filter: drop-shadow(0 0 4px #cc0000);
-      }
-      #brand b {
-        color: var(--bright);
-        font-size: 14px;
-        font-weight: 700;
-        letter-spacing: 0.18em;
-        text-transform: uppercase;
-      }
-      #brand .brand-sep {
-        color: var(--ok);
-        font: 11px/1 var(--mono);
-        letter-spacing: 0.08em;
-        opacity: 0.7;
-      }
+    /* ── Scanline overlay ── */
+    body::after{
+      content:'';position:fixed;inset:0;pointer-events:none;z-index:9999;
+      background:repeating-linear-gradient(to bottom,transparent 0px,transparent 3px,rgba(0,0,0,0.12) 3px,rgba(0,0,0,0.12) 4px);
+    }
 
-      #ramBox {
-        overflow: hidden;
-        padding: 5px 10px;
-        border-bottom: 1px solid var(--line);
-        background: var(--sunk);
-        color: var(--ok);
-        font: 11px/1.4 var(--mono);
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
+    /* ── Brand bar ── */
+    #brand{
+      padding:10px 14px;border-bottom:1px solid #330000;
+      background:linear-gradient(90deg,#0d0000,#000,#0d0000);
+      text-align:center;display:flex;align-items:center;justify-content:center;gap:12px;
+    }
+    #brand-logo{width:52px;height:52px;filter:drop-shadow(0 0 8px #cc0000);animation:logoGlow 2.5s ease-in-out infinite;}
+    @keyframes logoGlow{
+      0%,100%{filter:drop-shadow(0 0 8px #cc0000);}
+      50%{filter:drop-shadow(0 0 18px #ff0000) drop-shadow(0 0 32px #880000);}
+    }
+    #brand b{color:#ff0000;font-size:18px;font-weight:700;letter-spacing:0.18em;text-shadow:0 0 10px #cc0000;}
+    #brand small{color:#888;font-size:11px;letter-spacing:0.08em;}
 
-      #spin {
-        position: fixed;
-        top: calc(50% + 20px);
-        left: 50%;
-        width: 46px;
-        height: 46px;
-        margin: -23px 0 0 -23px;
-        border: 4px solid var(--line);
-        border-top-color: var(--ok);
-        border-radius: 50%;
-        animation: spin 0.9s linear infinite;
-      }
-      @keyframes spin { to { transform: rotate(360deg); } }
+    /* ── RAM bar ── */
+    #ramBox{
+      overflow:hidden;padding:5px 12px;border-bottom:1px solid #1a0000;
+      background:#050505;color:#ff0000;font:11px/1.4 var(--mono);
+      text-overflow:ellipsis;white-space:nowrap;
+      text-shadow:0 0 6px rgba(204,0,0,0.5);
+    }
 
-      #msg {
-        position: fixed;
-        top: 50%;
-        left: 0;
-        right: 0;
-        transform: translateY(-50%);
-        display: none;
-        text-align: center;
-        font-size: 16px;
-        letter-spacing: 0.5px;
-      }
+    /* ── Spinner ── */
+    #spin{
+      position:fixed;top:calc(50% + 24px);left:50%;
+      width:50px;height:50px;margin:-25px 0 0 -25px;
+      border:3px solid #1a0000;border-top-color:#ff0000;
+      border-radius:50%;animation:spin .9s linear infinite;
+    }
+    #spin::after{
+      content:'';position:absolute;inset:5px;
+      border:2px solid transparent;border-top-color:#880000;
+      border-radius:50%;animation:spin 1.4s linear infinite reverse;
+    }
+    @keyframes spin{to{transform:rotate(360deg);}}
 
-      #state, #out { display: none; }
+    /* ── Message overlays ── */
+    #msg{position:fixed;top:50%;left:0;right:0;transform:translateY(-50%);display:none;text-align:center;font-size:17px;letter-spacing:0.5px;}
+    #state,#out{display:none;}
 
-      body.done #spin, body.fail #spin { display: none; }
-      body.fail #msg {
-        display: block;
-        color: var(--bad);
-        font-size: 15px;
-        letter-spacing: 0.5px;
-        padding: 0 24px;
-      }
+    body.done #spin,body.fail #spin{display:none;}
+    body.fail #msg{display:block;color:#ff4444;text-shadow:0 0 10px rgba(255,68,68,0.6);}
+    body.done #msg{display:block;color:#ff0000;font-weight:700;letter-spacing:3px;text-shadow:0 0 14px #cc0000,0 0 30px rgba(204,0,0,0.5);}
 
-      /* ── done state: full-screen PhantomHEN success overlay ── */
-      body.done #ramBox { display: none; }
-      body.done #msg {
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        justify-content: center;
-        gap: 20px;
-        position: fixed;
-        inset: 0;
-        top: 0;
-        transform: none;
-        z-index: 100;
-        background: #060000;
-        color: #cc0000;
-        font: 700 30px/1.2 var(--mono);
-        letter-spacing: 0.22em;
-        text-transform: uppercase;
-        text-shadow: 0 0 24px rgba(204,0,0,.75), 0 0 56px rgba(204,0,0,.35);
-        animation: henGlow 2.8s ease-in-out infinite alternate;
-      }
-      body.done #msg::before {
-        content: '';
-        display: block;
-        width: 72px;
-        height: 72px;
-        background: url('akatsuki_cloud.ico') center / contain no-repeat;
-        filter: drop-shadow(0 0 18px #cc0000) drop-shadow(0 0 36px rgba(204,0,0,.5));
-        animation: iconPulse 2.5s ease-in-out infinite;
-      }
-      body.done #msg::after {
-        content: 'PhantomHEN ACTIVE  ·  iDntUseModz';
-        font: 400 11px/1 var(--mono);
-        color: #663333;
-        letter-spacing: 0.14em;
-        text-shadow: none;
-        text-transform: uppercase;
-      }
-      @keyframes henGlow {
-        from { text-shadow: 0 0 24px rgba(204,0,0,.75), 0 0 56px rgba(204,0,0,.35); }
-        to   { text-shadow: 0 0 36px rgba(255,30,30,.95), 0 0 72px rgba(204,0,0,.55); }
-      }
-      @keyframes iconPulse {
-        0%, 100% { filter: drop-shadow(0 0 18px #cc0000) drop-shadow(0 0 36px rgba(204,0,0,.5)); }
-        50%       { filter: drop-shadow(0 0 28px #ff2222) drop-shadow(0 0 56px rgba(255,34,34,.7)); }
-      }
+    /* ── Log view ── */
+    body.log{display:flex;flex-direction:column;height:100vh;}
+    body.log #spin,body.log #msg{display:none;}
+    body.log #wrap{display:flex;flex-direction:column;flex:1;min-height:0;padding:14px 18px 30px;}
+    body.log #state{display:block;margin:0 0 8px;font-size:22px;font-weight:700;color:#ff0000;text-shadow:0 0 10px #cc0000;}
+    body.log #out{
+      display:block;flex:1;min-height:0;overflow-y:auto;padding:12px 14px;
+      border:1px solid #1a0000;border-radius:4px;
+      background:#050505;font:12px/1.5 var(--mono);white-space:pre-wrap;
+      scrollbar-color:#cc0000 #0a0000;
+    }
+    body.log #out::-webkit-scrollbar{width:6px;}
+    body.log #out::-webkit-scrollbar-track{background:#0a0000;}
+    body.log #out::-webkit-scrollbar-thumb{background:#cc0000;border-radius:3px;}
 
-      body.log {
-        display: flex;
-        flex-direction: column;
-        height: 100vh;
-      }
-      body.log #spin, body.log #msg { display: none; }
-      body.log #wrap {
-        display: flex;
-        flex-direction: column;
-        flex: 1;
-        min-height: 0;
-        padding: 14px 18px 30px;
-      }
-      body.log #state {
-        display: block;
-        margin: 0 0 8px;
-        font: 700 13px/1.6 var(--mono);
-        letter-spacing: 0.08em;
-        text-transform: uppercase;
-        color: var(--ok);
-        border-left: 3px solid var(--ok);
-        padding-left: 8px;
-      }
-      body.log #out {
-        display: block;
-        flex: 1;
-        min-height: 0;
-        overflow-y: auto;
-        padding: 10px 12px;
-        border: 1px solid var(--line);
-        border-radius: 5px;
-        background: var(--sunk);
-        font: 12px/1.45 var(--mono);
-        white-space: pre-wrap;
-      }
+    /* ── Notice box ── */
+    .notice{margin:1em 0;padding:0.8em 1em;border:2px solid #cc0000;background:#1a0000;color:#ff9999;font:700 18px/1.4 var(--sans);}
 
-      /* ── notice toast (PhantomHEN branded) ── */
-      .notice {
-        position: relative;
-        margin: 1em 0;
-        padding: 13px 14px 13px 48px;
-        border: 1px solid #cc0000;
-        border-left: 4px solid #cc0000;
-        border-radius: 4px;
-        background: #130000;
-        color: #ffaaaa;
-        font: 500 13px/1.5 var(--sans);
-        box-shadow: 0 0 22px rgba(204,0,0,.28), inset 0 0 14px rgba(204,0,0,.06);
-        animation: noticeIn .22s ease;
-      }
-      .notice::before {
-        content: '';
-        position: absolute;
-        left: 12px;
-        top: 50%;
-        transform: translateY(-50%);
-        width: 20px;
-        height: 20px;
-        background: url('akatsuki_cloud.ico') center / contain no-repeat;
-        filter: drop-shadow(0 0 5px #cc0000);
-      }
-      .notice::after {
-        content: 'PhantomHEN  ·  iDntUseModz';
-        display: block;
-        margin-top: 5px;
-        font: 700 10px/1 var(--mono);
-        color: #cc0000;
-        letter-spacing: 0.14em;
-        text-transform: uppercase;
-      }
-      @keyframes noticeIn {
-        from { opacity: 0; transform: translateX(-8px); }
-        to   { opacity: 1; transform: none; }
-      }
+    /* ── Byline ── */
+    .byline{position:fixed;bottom:9px;left:12px;margin:0;color:var(--faint);font:11px/1 var(--mono);letter-spacing:.08em;}
 
-      .byline {
-        position: fixed;
-        bottom: 9px;
-        left: 11px;
-        margin: 0;
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        color: var(--faint);
-        font: 11px/1 var(--mono);
-        letter-spacing: 0.06em;
-      }
-      .byline img {
-        width: 14px;
-        height: 14px;
-        opacity: 0.5;
-        filter: drop-shadow(0 0 2px #cc0000);
-      }
+    .ok  {color:#ff0000;}
+    .bad {color:#ff4444;}
+    .warn{color:#ffaa00;}
+    code {color:#cc8888;}
 
-      .ok   { color: var(--ok); }
-      .bad  { color: var(--bad); }
-      .warn { color: var(--warn); }
-      code  { color: #884444; }
+    /* ── Progress bar at bottom ── */
+    #progressBar{position:fixed;bottom:0;left:0;right:0;height:2px;background:#1a0000;}
+    #progressFill{height:100%;background:linear-gradient(90deg,#cc0000,#ff0000,#ffffff);box-shadow:0 0 8px #ff0000;animation:pScan 2s linear infinite;width:30%;}
+    @keyframes pScan{0%{margin-left:-30%;}100%{margin-left:100%;}}
     </style>
+    <link rel="icon" href="phantomhen.img" type="image/png">
   </head>
   <body>
     <div id="brand">
-      <img src="akatsuki_cloud.ico" alt="" />
-      <b>PhantomHEN</b>
-      <span class="brand-sep">//</span>
-      <b style="color:#cc0000;font-size:12px;">iDntUseModz</b>
+      <!-- Akatsuki Cloud Logo -->
+      <img id="brand-logo" src="akatsuki-cloud.png" alt="PhantomHEN">
+      <div><b>PhantomHEN</b><br><small>by iDntUseModz</small></div>
     </div>
     <div id="ramBox">RAM: checking...</div>
     <div id="spin"></div>
     <div id="msg">Restart your console</div>
     <div id="wrap">
       <div id="state"></div>
+      <div id="retryNotice" class="notice" hidden></div>
       <div id="out"></div>
     </div>
-    <p class="byline">
-      <img src="akatsuki_cloud.ico" alt="" />
-      by well0nez/m0zz &mdash; iDntUseModz build
-    </p>
+    <p class="byline">PhantomHEN by iDntUseModz</p>
+    <div id="progressBar"><div id="progressFill"></div></div>
     <script type="module">
-      // If WebKit restored this page with ?afterglow=done, HEN is already
-      // active — show the success overlay immediately without hitting the
-      // server. This is what causes the black screen on restart: the server
-      // may not be reachable at that exact moment, so the fetch fails and
-      // location.replace('/') fires. We skip the network entirely here.
-      if (new URLSearchParams(location.search).get('afterglow') === 'done') {
-        try { document.body.className = 'done'; } catch (e) {}
-        const _m = document.getElementById('msg');
-        if (_m) _m.textContent = 'JAILBROKEN';
-      } else {
-        await import('./jb-g.js?v=hen184-1402-v3');
-      }
+      import "./jb-g.js?v=phantomhen110";
     </script>
   </body>
 </html>

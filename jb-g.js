@@ -1,7 +1,8 @@
-import { establishPrimitive } from "./core.js?v=1402";
-import { installWindowP, pairStatus } from "./mem.js?v=1402";
+﻿import { establishPrimitive } from "./core.js?v=phantomhen161";
+import { installWindowP, pairStatus } from "./mem.js?v=phantomhen161";
 import { int64 } from "./int64.js?v=1402";
 import { offsetsFor, PS4 } from "./ps4_offsets.js?v=1402";
+import * as afterglowModule from "./afterglow-g.js?v=phantomhen179";
 
 const outEl = document.getElementById("out");
 const stateEl = document.getElementById("state");
@@ -10,6 +11,23 @@ let passCount = 0,
   failCount = 0;
 let armedEver = false;
 const params = new URLSearchParams(location.search);
+
+/* The WebKit stage used to be invisible to the host: its only output was the
+   screen, so a run that died there left an empty log. Everything reported
+   below also goes to ag_log. */
+function hostSay(msg) {
+  try {
+    fetch("ag_log?m=" + encodeURIComponent(String(msg).slice(0, 400)),
+          { keepalive: true }).catch(function () {});
+  } catch (e) {}
+}
+
+let allDone = false;
+let lastStage = "initializing";
+let failureDetail = "";
+let primitiveLimit = 15;
+let primitiveFailure = "";
+let payloadPending = false;
 
 /* The retry notice. Two things lead here: the chain throws, or it stalls
    without a word. The watchdog covers the second case. It cannot fire when
@@ -20,25 +38,38 @@ let retryShown = false;
 
 function showNotice(text) {
   try {
-    const box = document.createElement("div");
-    box.className = "notice";
+    let box = document.getElementById("retryNotice");
+    if (!box) {
+      box = document.createElement("div");
+      box.id = "retryNotice";
+      box.className = "notice";
+      (document.getElementById("wrap") || document.body).appendChild(box);
+    }
+    box.hidden = false;
     box.textContent = text;
-    (document.getElementById("out") || document.body).appendChild(box);
+    document.body.classList.remove("done");
     document.body.classList.add("fail");
   } catch (e) {}
 }
 
-function showRetry() {
-  if (retryShown) return;
+function showRetry(detail) {
+  const reason = detail || failureDetail || "Run stopped at " + lastStage + ".";
+  hostSay("[!] " + reason);
+  if (retryShown && reason === failureDetail) return;
   retryShown = true;
-  showNotice("exploit failed - please retry (reopen browser)");
+  failureDetail = reason;
+  state(reason, "bad");
+  showNotice(reason + (armedEver
+    ? " Reboot the PS4 before another run."
+    : " Reopen the browser to start a new run."));
 }
 
 const WATCHDOG_MS = 45000;
 const watchdog = setInterval(function () {
+  if (allDone) { clearInterval(watchdog); return; }
   if (Date.now() - lastMark > WATCHDOG_MS) {
     try { clearInterval(watchdog); } catch (e) {}
-    showRetry();
+    showRetry("No progress for 45 seconds. Last stage: " + lastStage + ".");
   }
 }, 5000);
 
@@ -72,18 +103,6 @@ const FROM_LANDING = (function () {
 const SENT_HOME = (function () {
   const want = params.get("afterglow");
   if (!want || want === "probe" || FROM_LANDING) return false;
-  /* afterglow=done: HEN is already active from a previous run. Show the
-     branded success state and stop -- do not re-run the exploit, do not
-     redirect. This path fires when WebKit restores the page after the
-     SceShellUI restart that the enabler causes. */
-  if (want === "done") {
-    try {
-      document.body.className = "done";
-      const msgEl = document.getElementById("msg");
-      if (msgEl) msgEl.textContent = "JAILBROKEN";
-    } catch (e) {}
-    return true;
-  }
   try {
     /* Pin the page to the .fail look: the message lives in #msg, which is
        hidden in log mode, and the URL decides whether log mode is on. */
@@ -97,8 +116,15 @@ const SENT_HOME = (function () {
   } catch (e) {}
   /* replace(), not assign(): the refused page must not stay in the history,
      or stepping back lands straight on it again. */
+  setTimeout(function () {
+    try {
+      location.replace("index.html?manual=1");
+    } catch (e) {}
+  }, 1500);
   return true;
 })();
+
+if (!SENT_HOME) hostSay("[ui] jb-g loaded " + location.search.slice(0, 160));
 
 const PROBE_MODE = params.get("probe") === "1";
 const STOP_BEFORE_DOUBLE = params.get("stop") === "beforedouble";
@@ -232,7 +258,19 @@ if (ramBox) {
    where that notice sits. */
 if (SHOW_LOG && !SENT_HOME && document.body) document.body.className = "log";
 function finishUI(ok) {
-  if (SHOW_LOG || !document.body) return;
+  try { clearInterval(watchdog); } catch (e) {}
+  if (!document.body) return;
+  if (ok) {
+    document.body.classList.remove("fail");
+    document.body.classList.add("done");
+    state(payloadPending ? "Payload thread started; waiting for startup status" : "Stage complete",
+          payloadPending ? "warn" : "ok");
+  } else {
+    document.body.classList.remove("done");
+    document.body.classList.add("fail");
+    state(failureDetail || "Run stopped at " + lastStage, "bad");
+  }
+  if (SHOW_LOG) return;
   const m = document.getElementById("msg");
   if (m)
     m.textContent = ok
@@ -245,6 +283,25 @@ function finishUI(ok) {
 function mark(tag, detail) {
   lastMark = Date.now();
   const raw = detail;
+  lastStage = tag + (raw ? ": " + String(raw).slice(0, 180) : "");
+  hostSay("[st] " + tag + (raw ? " " + String(raw).slice(0, 200) : ""));
+  if (tag === "AG") {
+    const message = String(raw || "");
+    if (/^\[(1|1b|2|3|3a|3b|4|5|5b|6|7|7b|8|9|10)\]/.test(message)) armedEver = true;
+    if (/thread started; startup stages/.test(message)) payloadPending = true;
+    if (/^\[PhantomHEN\]/.test(message)) {
+      const status = message.replace(/^\[PhantomHEN\]\s*/, "");
+      if (/failed|rejected|invalid/.test(status)) {
+        payloadPending = false;
+        showRetry("Payload stopped: " + status);
+      } else if (/startup complete|core ready/.test(status)) {
+        payloadPending = false;
+        state("Payload ready: " + status, "ok");
+      } else {
+        state("Payload: " + status, "warn");
+      }
+    }
+  }
   detail = terse(detail);
 
   lines.push(
@@ -274,12 +331,83 @@ function mark(tag, detail) {
 }
 
 function trace(tag, detail) {
+  lastMark = Date.now();
+  lastStage = tag + (detail ? ": " + String(detail).slice(0, 180) : "");
   if (VERBOSE) mark(tag, detail);
 }
 function state(t, c) {
-  if (!SHOW_LOG || !stateEl) return;
+  const msg = document.getElementById("msg");
+  if (!SHOW_LOG && msg) msg.textContent = t;
+  if (!stateEl) return;
   stateEl.textContent = t;
   stateEl.className = c || "";
+}
+
+function coreFailureName(reason) {
+  const names = {
+    "setup-threw": "Browser setup failed",
+    "addrof-no-result": "Address capture did not finish",
+    "addrof-threw": "Address capture failed",
+    "addrof-validation": "Captured addresses did not validate",
+    "target-address": "Target address did not validate",
+    "fake-address": "Carrier address did not validate",
+    "placement-throw": "Heap placement failed",
+    "normal-clone-miss": "Heap placement returned a normal object",
+    "zero-header-miss": "Heap layout did not match",
+    "composition-length-mismatch": "Object layout did not match",
+    "load-threw": "Object loading failed",
+    "validation-mismatch": "Object validation failed",
+    "critical-load-no-result": "Object loading did not finish",
+    "read-primitive-mismatch": "Read primitive validation failed"
+  };
+  const cause = String(reason).replace(/^retry-(not-safe|cancelled):/, "");
+  return names[cause] || primitiveFailure || cause || "WebKit validation failed";
+}
+
+function onCoreEvent(tag, detail, attempt) {
+  detail = String(detail || "");
+  const number = attempt == null ? 1 : attempt;
+  hostSay("[wk] " + number + "/" + primitiveLimit + " " + tag + " " + detail);
+  const label = "WebKit " + number + "/" + primitiveLimit;
+  const stages = {
+    "ATTEMPT-START": "starting attempt",
+    "SSV-BUILD": "building objects",
+    "SSV-STORED": "preparing address capture",
+    "ADDROF-PREP-BEGIN": "preparing carrier",
+    "ADDROF-WRAPPER-READY": "capturing addresses",
+    "FAKE-ADDRESS": "checking heap placement",
+    "SSV-RETURNED-CLEARED": "checking read primitive",
+    "READ-PRIMITIVE-PASS": "read primitive ready"
+  };
+  lastMark = Date.now();
+  lastStage = label + ": " + tag;
+  if (tag === "CORE-RETRY") {
+    const match = /reason=(.*)-next-attempt=(\d+)-limit=/.exec(detail);
+    const reason = coreFailureName(match ? match[1] : "");
+    state(label + " missed: " + reason + ". Preparing " + (match ? match[2] : number + 1) +
+          "/" + primitiveLimit, "warn");
+    return;
+  }
+  if (tag === "CORE-GIVE-UP") {
+    const match = /reason=(.*)-attempts=/.exec(detail);
+    const reason = coreFailureName(match ? match[1] : "");
+    mark("WEBKIT-STOPPED", "attempt=" + number + "/" + primitiveLimit + " " + detail);
+    showRetry("WebKit stopped after " + number + " attempt" + (number === 1 ? "" : "s") + ": " + reason + ".");
+    return;
+  }
+  if (stages[tag]) {
+    state(label + ": " + stages[tag], tag === "READ-PRIMITIVE-PASS" ? "ok" : "warn");
+    if (tag === "ATTEMPT-START") mark("WEBKIT-ATTEMPT", number + "/" + primitiveLimit);
+    else trace(tag, "[" + number + "] " + detail);
+    return;
+  }
+  if (/FAIL|ERROR|THREW|ABORT|MISS|NO-RESULT|REJECTED|CANCELLED/.test(tag)) {
+    primitiveFailure = tag.toLowerCase().replace(/-/g, " ");
+    state(label + ": " + primitiveFailure, "warn");
+    mark(tag, "[" + number + "] " + detail);
+  } else {
+    trace(tag, "[" + number + "] " + detail);
+  }
 }
 function check(name, ok, detail) {
   if (ok) {
@@ -326,8 +454,7 @@ let mainMf = null,
 let pinRestore = null;
 
 let jbRestoreHook = null;
-let allDone = false,
-  jailbroken = false,
+let jailbroken = false,
   kpatched = false,
   payloadRunning = false;
 
@@ -406,12 +533,10 @@ let allDone = false,
     }
     const fwKey = key || "unknown";
 
-    // How many tries the WebKit stage gets. An attempt costs nothing in the
-    // kernel -- this stage is a userland UAF in JavaScript, and a miss is
-    // simply repeated. About one in three lands, so a low ceiling gives up on
-    // a page that would have worked; this one puts that failure well under a
-    // tenth of a percent.
-    const ATTEMPTS = Math.max(1, parseInt(params.get("attempts") || "8", 10) || 8);
+    const requestedAttempts = Number(params.get("attempts") || 15);
+    const ATTEMPTS = Number.isInteger(requestedAttempts) && requestedAttempts > 0
+      ? Math.min(15, requestedAttempts) : 15;
+    primitiveLimit = ATTEMPTS;
 
     const PRIMITIVE_ONLY = params.get("stop") === "primitive";
 
@@ -422,19 +547,9 @@ let allDone = false,
         setTimeout(resolve, 0);
       });
 
-      const PRIMITIVE_LOUD = /FAIL|ERROR|THREW|RETRY|ABORT|PASS/i;
-
       const carrier = await establishPrimitive({
         maxAttempts: ATTEMPTS,
-        onEvent: function (tag, detail, attempt) {
-          const writer = PRIMITIVE_LOUD.test(tag) ? mark : trace;
-
-          writer(
-            tag,
-            (attempt != null ? "[" + attempt + "] " : "") +
-              (detail || ""),
-          );
-        },
+        onEvent: onCoreEvent,
       });
 
       installWindowP(carrier, { promote: false });
@@ -537,7 +652,7 @@ let allDone = false,
       ? "patchset.bin (afterglow)"
       : "patches/" + (off.kpatch || fwKey.replace(".", "") + ".bin");
     const PAYLOAD_FILE = OWN_KERNEL_STAGE
-      ? "hen.bin|goldhen.bin (per ?mode)"
+      ? (params.get("payload") || "phantomhen.bin")
       : off.payload || "payload.bin";
     const needPatch = OWN_KERNEL_STAGE ? [] : ["k_sysent_661", "k_jmp_rsi"].filter(
       (k) => off[k] === undefined,
@@ -604,7 +719,7 @@ let allDone = false,
     // cannot be caught here and still needs a reboot -- this only recovers
     // the benign, detectable misses.
     const retryArg = parseInt(params.get("retry") || "", 10);
-    const RETRY_MAX = Number.isFinite(retryArg) && retryArg >= 0 ? retryArg : 4;
+    const RETRY_MAX = Number.isFinite(retryArg) && retryArg >= 0 ? Math.min(3, retryArg) : 0;
     const RETRY_KEY = "jb1352-read-retry";
     const retryCount = () => {
       try {
@@ -656,14 +771,9 @@ let allDone = false,
     state("running the primitive...", "warn");
     await new Promise((r) => setTimeout(r, 0));
 
-    const PRIMITIVE_LOUD = /FAIL|ERROR|THREW|RETRY|ABORT|PASS/i;
     const carrier = await establishPrimitive({
       maxAttempts: ATTEMPTS,
-      onEvent: (t, d, a) =>
-        (PRIMITIVE_LOUD.test(t) ? mark : trace)(
-          t,
-          (a != null ? "[" + a + "] " : "") + (d || ""),
-        ),
+      onEvent: onCoreEvent,
     });
     installWindowP(carrier, { promote: false });
     if (!window.p) throw new Error("window.p was not installed");
@@ -1014,11 +1124,15 @@ let allDone = false,
     }
 
     if (params.get("afterglow")) {
-      /* Arming requires a step from the landing page. A probe
-         (afterglow=probe) fires no trigger and patches nothing, so a restored
-         page may run that. */
+      /* afterglow-g.js is now a static import at the top of this file so the
+         browser's module loader resolves it at page-load time -- before any
+         exploit code runs and before the heap is stressed by addrof attempts.
+         The dynamic await import() that was here hung the PS4's WebKit after
+         the exploit setup trashed the C++ networking layer. */
+      mark("AG-HANDOFF", "afterglow module pre-loaded, handing off");
+      let agOk = false;
       try {
-        const ag = await import("./afterglow-g.js?v=hen184-1402");
+        const ag = afterglowModule;
         // Exactly what afterglow reaches for, counted rather than guessed.
         const agCtx = {
           p: p, callAddr: callAddr, bufAddr: bufAddr, errno: errno,
@@ -1029,14 +1143,16 @@ let allDone = false,
         };
         if (params.get("afterglow") === "probe") {
           ag.probeAfterglow(agCtx);
+          agOk = true;
         } else {
-          await ag.runAfterglow(agCtx);
+          agOk = await ag.runAfterglow(agCtx);
+          if (!agOk) mark("AG-RESULT", "afterglow returned false");
         }
       } catch (agError) {
         mark("AG-FAIL", agError && agError.message ? agError.message : String(agError));
       }
       allDone = true;
-      finishUI(true);
+      finishUI(!!agOk);
       // Swap the address out. The browser restores the last one after a
       // reload, and an enabler that restarts SceShellUI causes exactly that
       // reload -- so the last address must not be the one that runs the
@@ -1046,7 +1162,7 @@ let allDone = false,
       // without it the restored landing page would count down and run the
       // whole chain a second time on an already patched kernel.
       try {
-        history.replaceState(null, "", "launch.html?afterglow=done");
+        history.replaceState(null, "", "index.html?afterglow=done");
       } catch (e) {}
       // Stop here. Without this the host's own chain would still run
       // afterwards -- afterglow IS the kernel stage, not a prelude to one.
@@ -1062,6 +1178,6 @@ let allDone = false,
     // Put it on the television. A failure in the WebKit stage touched
     // NOTHING -- no apm unit spent, no kernel byte written. Reopening the
     // browser is enough; rebooting the console would waste a cycle.
-    showRetry();
+    showRetry(failureDetail || "Run failed: " + ((eOuter && eOuter.message) || String(eOuter)));
   }
 })();
