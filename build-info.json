@@ -1,7 +1,7 @@
 {
   "firmware": "14.02",
   "image_size": 298776,
-  "compressed_size": 216379,
+  "compressed_size": 216574,
   "elf_size": 738160,
   "elf_entry": 9502,
   "elf_image_extent": 744726,
@@ -14,6 +14,6 @@
   "attempts": 15,
   "delay_ticks": 500,
   "stop_stage": 0,
-  "sha256": "2c079c63239a6ac9f59acd2891adb668e8e8fb873518f4bc642c80f587bd201d",
-  "elf_sha256": "6106a5f335399fe370c5e3ab1e1f1070a6dac67239f61a1c00c1a433a2f21756"
+  "sha256": "2b3836bb02d72e67988ff9fb7b478c09cc70b951cfe09952ff19f4330a67d8a0",
+  "elf_sha256": "80a96ca5bbbe6976e22f162847e15ac3e1e5f461d6eddedb6d955eedefb75c7a"
 }
